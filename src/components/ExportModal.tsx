@@ -6,6 +6,7 @@ import type {
   ExportResolution,
   RecordingItem,
 } from '../types/studio';
+import { transcodeInBrowser } from '../utils/clientExport';
 import { formatBytes, formatDuration } from '../utils/masks';
 
 interface ExportModalProps {
@@ -35,6 +36,8 @@ export function ExportModal({ recording, onClose }: ExportModalProps) {
     recording.name.toLowerCase().replace(/[^a-z0-9-_]+/gi, '-'),
   );
   const [isExporting, setIsExporting] = useState(false);
+  const [exportProgress, setExportProgress] = useState<number>(0);
+  const [exportStatusLabel, setExportStatusLabel] = useState<string>('');
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportSuccess, setExportSuccess] = useState<string | null>(null);
 
@@ -53,16 +56,18 @@ export function ExportModal({ recording, onClose }: ExportModalProps) {
   const handleExport = async () => {
     setExportError(null);
     setExportSuccess(null);
+    setExportProgress(0);
+    setExportStatusLabel('');
 
-    const isNativeWebm =
-      format === 'webm' &&
-      recording.mimeType.includes('webm') &&
+    const isNativeMatch =
+      ((format === 'webm' && recording.mimeType.includes('webm')) ||
+        (format === 'mp4' && recording.mimeType.includes('mp4'))) &&
       quality === 'high' &&
       resolution === 'original';
 
-    if (isNativeWebm) {
-      triggerDownload(recording.blob, 'webm');
-      setExportSuccess('Video WebM descargado directamente.');
+    if (isNativeMatch) {
+      triggerDownload(recording.blob, format);
+      setExportSuccess(`Video ${format.toUpperCase()} descargado directamente.`);
       return;
     }
 
@@ -75,27 +80,62 @@ export function ExportModal({ recording, onClose }: ExportModalProps) {
         resolution,
       });
 
-      const response = await fetch(`/api/export?${query.toString()}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          'X-Input-Ext': inputExt,
-        },
-        body: recording.blob,
-      });
+      let serverBlob: Blob | null = null;
+      let shouldFallbackToBrowser = false;
 
-      if (!response.ok) {
-        let errText = 'No se pudo convertir el video.';
-        try {
-          const data = (await response.json()) as { error?: string };
-          if (data.error) errText = data.error;
-        } catch {
-          // Usar mensaje genérico
+      try {
+        setExportStatusLabel(`Procesando ${format.toUpperCase()}...`);
+        const response = await fetch(`/api/export?${query.toString()}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'X-Input-Ext': inputExt,
+          },
+          body: recording.blob,
+        });
+
+        if (response.ok) {
+          serverBlob = await response.blob();
+        } else if (
+          response.status === 404 ||
+          response.status === 405 ||
+          response.status === 501 ||
+          response.status === 503
+        ) {
+          // Hosting estático (como GitHub Pages) o servidor sin FFmpeg: convertir en el navegador
+          shouldFallbackToBrowser = true;
+        } else {
+          let errText = 'No se pudo convertir el video.';
+          try {
+            const data = (await response.json()) as { error?: string };
+            if (data.error) errText = data.error;
+          } catch {
+            // Usar mensaje genérico
+          }
+          throw new Error(errText);
         }
-        throw new Error(errText);
+      } catch (networkErr) {
+        if (!serverBlob && !(networkErr instanceof Error && networkErr.message.includes('FFmpeg'))) {
+          shouldFallbackToBrowser = true;
+        } else {
+          throw networkErr;
+        }
       }
 
-      const outBlob = await response.blob();
+      const outBlob = shouldFallbackToBrowser
+        ? await transcodeInBrowser(
+            recording.blob,
+            inputExt,
+            format,
+            quality,
+            resolution,
+            (pct, label) => {
+              setExportProgress(pct);
+              setExportStatusLabel(label);
+            },
+          )
+        : serverBlob!;
+
       triggerDownload(outBlob, format);
       setExportSuccess(`Exportado como ${format.toUpperCase()} (${formatBytes(outBlob.size)}).`);
     } catch (err) {
@@ -103,6 +143,8 @@ export function ExportModal({ recording, onClose }: ExportModalProps) {
       setExportError(msg);
     } finally {
       setIsExporting(false);
+      setExportProgress(0);
+      setExportStatusLabel('');
     }
   };
 
@@ -119,7 +161,10 @@ export function ExportModal({ recording, onClose }: ExportModalProps) {
           <div className="flex items-center gap-3 min-w-0">
             <Film className="w-5 h-5 text-[#3B82F6] shrink-0" aria-hidden="true" />
             <div className="min-w-0">
-              <h2 id="export-modal-title" className="font-display text-base font-semibold text-[#F1F5F9] truncate">
+              <h2
+                id="export-modal-title"
+                className="font-display text-base font-semibold text-[#F1F5F9] truncate"
+              >
                 Exportar grabación
               </h2>
               <p className="text-xs text-[#94A3B8] font-mono-tabular">
@@ -225,6 +270,25 @@ export function ExportModal({ recording, onClose }: ExportModalProps) {
                 </select>
               </label>
             </div>
+
+            {isExporting && exportStatusLabel && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] text-[#CBD5E1]">
+                  <span className="truncate">{exportStatusLabel}</span>
+                  {exportProgress > 0 && (
+                    <span className="font-mono-tabular shrink-0">{exportProgress}%</span>
+                  )}
+                </div>
+                {exportProgress > 0 && (
+                  <div className="h-1.5 w-full rounded-full bg-[#0B0E14] border border-[#1E2533] overflow-hidden">
+                    <div
+                      className="h-full bg-[#3B82F6] transition-[width] duration-150"
+                      style={{ width: `${exportProgress}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
 
             {exportError && (
               <div className="p-3 rounded-lg bg-[#DC2626]/15 border border-[#DC2626]/40 text-xs text-[#FCA5A5]">
