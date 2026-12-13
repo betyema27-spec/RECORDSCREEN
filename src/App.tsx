@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import { ControlSidebar } from './components/ControlSidebar';
 import { ExportModal } from './components/ExportModal';
@@ -8,13 +8,17 @@ import { TopBar } from './components/TopBar';
 import { useAudioMixer } from './hooks/useAudioMixer';
 import { useMediaDevices } from './hooks/useMediaDevices';
 import { useScreenRecorder } from './hooks/useScreenRecorder';
-import type {
-  AudioConfig,
-  CameraConfig,
-  CaptureMode,
-  CropArea,
-  RecordingItem,
-  RecordingSettings,
+import { useSpeechSubtitles } from './hooks/useSpeechSubtitles';
+import {
+  DEFAULT_SUBTITLE_STYLE,
+  type AudioConfig,
+  type CameraConfig,
+  type CaptureMode,
+  type CropArea,
+  type RecordingItem,
+  type RecordingSettings,
+  type SubtitleCue,
+  type SubtitleDictationConfig,
 } from './types/studio';
 import { generateRegularPolygonPoints } from './utils/masks';
 
@@ -61,9 +65,20 @@ export default function App() {
     countdownSeconds: 3,
   });
 
+  const [subtitleConfig, setSubtitleConfig] = useState<SubtitleDictationConfig>({
+    enabled: true,
+    language: 'es-ES',
+    showPreviewSample: false,
+    sampleText: 'Ejemplo de subtítulos en vivo con estilo personalizado',
+    style: { ...DEFAULT_SUBTITLE_STYLE },
+  });
+
+  const [isTestingDictation, setIsTestingDictation] = useState(false);
+  const [sampleReplayToken, setSampleReplayToken] = useState(0);
+
   const [recordings, setRecordings] = useState<RecordingItem[]>([]);
   const [selectedRecordingId, setSelectedRecordingId] = useState<string | null>(null);
-  const [exportingItem, setExportingItem] = useState<RecordingItem | null>(null);
+  const [exportingRecordingId, setExportingRecordingId] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const showError = useCallback((msg: string) => {
@@ -92,14 +107,6 @@ export default function App() {
     }
   }, [microphones, audioConfig.micDeviceId]);
 
-  const handleRecordingComplete = useCallback((item: RecordingItem) => {
-    setRecordings((prev) => [item, ...prev]);
-    setSelectedRecordingId(item.id);
-    setExportingItem(item);
-  }, []);
-
-  // Instanciamos primero el mixer con refs o lo conectamos después de useScreenRecorder:
-  // Para evitar ciclos, usamos un bridge con estado controlado en App.
   const [liveMicStream, setLiveMicStream] = useState<MediaStream | null>(null);
   const [liveScreenStream, setLiveScreenStream] = useState<MediaStream | null>(null);
 
@@ -108,6 +115,35 @@ export default function App() {
     liveScreenStream,
     audioConfig,
   );
+
+  // Refs para coordinar finalización exacta de subtítulos al detener grabación
+  const pendingFinalCuesRef = useRef<SubtitleCue[] | null>(null);
+  const finalizeCuesRef = useRef<() => SubtitleCue[]>(() => []);
+  const subtitleConfigRef = useRef(subtitleConfig);
+  subtitleConfigRef.current = subtitleConfig;
+
+  const handleRecordingComplete = useCallback((item: RecordingItem) => {
+    const capturedCues = pendingFinalCuesRef.current ?? finalizeCuesRef.current();
+    pendingFinalCuesRef.current = null;
+
+    const currentSubtitleConfig = subtitleConfigRef.current;
+    const enriched: RecordingItem = {
+      ...item,
+      subtitles: capturedCues,
+      subtitleStyle: { ...currentSubtitleConfig.style },
+      burnSubtitlesOnExport: capturedCues.length > 0,
+    };
+
+    setRecordings((prev) => [enriched, ...prev]);
+    setSelectedRecordingId(enriched.id);
+
+    // Si hay dictado activo o subtítulos generados, abrir la vista de Grabaciones para editar antes de exportar
+    if (capturedCues.length > 0 || currentSubtitleConfig.enabled) {
+      setActiveTab('recordings');
+    } else {
+      setExportingRecordingId(enriched.id);
+    }
+  }, []);
 
   const {
     screenStream,
@@ -131,6 +167,7 @@ export default function App() {
     resumeRecording,
     stopRecording,
     computeOutputDimensions,
+    getActiveElapsedMs,
   } = useScreenRecorder({
     cameraConfig,
     captureMode,
@@ -142,6 +179,25 @@ export default function App() {
     onError: showError,
   });
 
+  const {
+    isSupported: speechSupported,
+    isListening: isSpeechListening,
+    speechError,
+    cues: recordedCues,
+    interimText: liveInterimText,
+    resetCues,
+    finalizeAndGetCues,
+  } = useSpeechSubtitles({
+    enabled: subtitleConfig.enabled,
+    language: subtitleConfig.language,
+    status,
+    getRecordingElapsedMs: getActiveElapsedMs,
+    isTesting: isTestingDictation,
+    onError: showError,
+  });
+
+  finalizeCuesRef.current = finalizeAndGetCues;
+
   useEffect(() => {
     setLiveMicStream(micStream);
   }, [micStream]);
@@ -149,6 +205,19 @@ export default function App() {
   useEffect(() => {
     setLiveScreenStream(screenStream);
   }, [screenStream]);
+
+  const handleStartRecording = () => {
+    ensureContext();
+    setIsTestingDictation(false);
+    pendingFinalCuesRef.current = null;
+    resetCues();
+    startRecording();
+  };
+
+  const handleStopRecording = () => {
+    pendingFinalCuesRef.current = finalizeAndGetCues();
+    stopRecording();
+  };
 
   const handleToggleCamera = async (enabled: boolean) => {
     if (enabled) {
@@ -195,6 +264,13 @@ export default function App() {
     await startScreenCapture(mode);
   };
 
+  const handleUpdateRecording = useCallback(
+    (id: string, updater: (item: RecordingItem) => RecordingItem) => {
+      setRecordings((prev) => prev.map((rec) => (rec.id === id ? updater(rec) : rec)));
+    },
+    [],
+  );
+
   const handleDeleteRecording = (id: string) => {
     setRecordings((prev) => {
       const target = prev.find((r) => r.id === id);
@@ -206,12 +282,14 @@ export default function App() {
     if (selectedRecordingId === id) {
       setSelectedRecordingId(null);
     }
-    if (exportingItem?.id === id) {
-      setExportingItem(null);
+    if (exportingRecordingId === id) {
+      setExportingRecordingId(null);
     }
   };
 
   const outputDimensions = computeOutputDimensions();
+  const exportingItem =
+    recordings.find((r) => r.id === exportingRecordingId) ?? null;
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[#0B0E14] text-[#F1F5F9] overflow-hidden">
@@ -222,13 +300,10 @@ export default function App() {
         status={status}
         elapsedMs={elapsedMs}
         countdownValue={countdownValue}
-        onStartRecording={() => {
-          ensureContext();
-          startRecording();
-        }}
+        onStartRecording={handleStartRecording}
         onPauseRecording={pauseRecording}
         onResumeRecording={resumeRecording}
-        onStopRecording={stopRecording}
+        onStopRecording={handleStopRecording}
       />
 
       {errorBanner && (
@@ -281,6 +356,14 @@ export default function App() {
             onRefreshDevices={refreshWithPermissions}
             settings={settings}
             onSettingsChange={setSettings}
+            subtitleConfig={subtitleConfig}
+            onSubtitleConfigChange={setSubtitleConfig}
+            speechSupported={speechSupported}
+            isSpeechListening={isSpeechListening}
+            isTestingDictation={isTestingDictation}
+            onToggleTestingDictation={() => setIsTestingDictation((v) => !v)}
+            speechError={speechError}
+            onReplaySubtitleSample={() => setSampleReplayToken((n) => n + 1)}
           />
 
           <StudioStage
@@ -307,6 +390,12 @@ export default function App() {
               handleSelectScreenSource(mode);
             }}
             onToggleCamera={() => handleToggleCamera(!cameraConfig.enabled)}
+            subtitleConfig={subtitleConfig}
+            liveInterimText={liveInterimText}
+            recordedCues={recordedCues}
+            elapsedMs={elapsedMs}
+            isSpeechListening={isSpeechListening}
+            sampleReplayToken={sampleReplayToken}
           />
         </div>
       ) : (
@@ -314,7 +403,8 @@ export default function App() {
           recordings={recordings}
           selectedId={selectedRecordingId}
           onSelect={setSelectedRecordingId}
-          onExport={(item) => setExportingItem(item)}
+          onUpdateRecording={handleUpdateRecording}
+          onExport={(item) => setExportingRecordingId(item.id)}
           onDelete={handleDeleteRecording}
           onBackToStudio={() => setActiveTab('studio')}
         />
@@ -323,7 +413,12 @@ export default function App() {
       {exportingItem && (
         <ExportModal
           recording={exportingItem}
-          onClose={() => setExportingItem(null)}
+          onClose={() => setExportingRecordingId(null)}
+          onOpenSubtitleEditor={() => {
+            setSelectedRecordingId(exportingItem.id);
+            setExportingRecordingId(null);
+            setActiveTab('recordings');
+          }}
         />
       )}
     </div>

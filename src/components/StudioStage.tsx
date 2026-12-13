@@ -14,6 +14,8 @@ import type {
   CropArea,
   RecordingSettings,
   RecordingStatus,
+  SubtitleCue,
+  SubtitleDictationConfig,
 } from '../types/studio';
 import {
   getActivePolygonPoints,
@@ -21,6 +23,7 @@ import {
   polygonPointsToCssClipPath,
   polygonPointsToSvgPoints,
 } from '../utils/masks';
+import { SubtitleCanvasOverlay } from './SubtitleCanvasOverlay';
 
 interface StudioStageProps {
   screenStream: MediaStream | null;
@@ -43,6 +46,12 @@ interface StudioStageProps {
   screenPolicyBlocked: boolean;
   onSelectScreenMode: (mode: CaptureMode) => void;
   onToggleCamera: () => void;
+  subtitleConfig: SubtitleDictationConfig;
+  liveInterimText: string;
+  recordedCues: SubtitleCue[];
+  elapsedMs: number;
+  isSpeechListening: boolean;
+  sampleReplayToken: number;
 }
 
 type DragKind =
@@ -78,6 +87,12 @@ export function StudioStage({
   screenPolicyBlocked,
   onSelectScreenMode,
   onToggleCamera,
+  subtitleConfig,
+  liveInterimText,
+  recordedCues,
+  elapsedMs,
+  isSpeechListening,
+  sampleReplayToken,
 }: StudioStageProps) {
   const screenVideoRef = useRef<HTMLVideoElement | null>(null);
   const camVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -88,6 +103,25 @@ export function StudioStage({
   const [stageBackdrop, setStageBackdrop] = useState<'dark' | 'grid'>('grid');
   const [dragState, setDragState] = useState<DragKind | null>(null);
   const [isCameraHovered, setIsCameraHovered] = useState(false);
+  const [sampleNowMs, setSampleNowMs] = useState<number>(0);
+
+  // Reloj cíclico para previsualizar animaciones de subtítulos en modo muestra
+  useEffect(() => {
+    if (status !== 'idle' || !subtitleConfig.showPreviewSample) return;
+    const startedAt = performance.now();
+    let rafId = 0;
+    const tick = (now: number) => {
+      setSampleNowMs((now - startedAt) % 3400);
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [
+    status,
+    subtitleConfig.showPreviewSample,
+    subtitleConfig.style.animation,
+    sampleReplayToken,
+  ]);
 
   // Cuando cambia a modo área, activar edición de recorte por defecto
   useEffect(() => {
@@ -741,6 +775,62 @@ export function StudioStage({
             </div>
           )}
 
+          {/* Vista previa no destructiva de subtítulos en vivo o muestra */}
+          {(() => {
+            const isActiveDictation =
+              (status === 'recording' && subtitleConfig.enabled) || isSpeechListening;
+            const latestCue =
+              recordedCues.length > 0 ? recordedCues[recordedCues.length - 1] : null;
+            const showRecentFinal =
+              status === 'recording' &&
+              latestCue &&
+              elapsedMs - latestCue.endMs < 2200;
+
+            if (isActiveDictation && (liveInterimText.trim() || showRecentFinal)) {
+              const displayCues: SubtitleCue[] = liveInterimText.trim()
+                ? []
+                : latestCue
+                ? [latestCue]
+                : [];
+              return (
+                <SubtitleCanvasOverlay
+                  width={outputDimensions.width}
+                  height={outputDimensions.height}
+                  style={subtitleConfig.style}
+                  cues={displayCues}
+                  currentMs={elapsedMs}
+                  liveText={liveInterimText}
+                  liveStartMs={Math.max(0, elapsedMs - 250)}
+                  className="absolute inset-0 z-25 w-full h-full object-contain"
+                />
+              );
+            }
+
+            if (
+              status === 'idle' &&
+              subtitleConfig.showPreviewSample &&
+              subtitleConfig.sampleText.trim()
+            ) {
+              const sampleCue: SubtitleCue = {
+                id: '__sample__',
+                startMs: 0,
+                endMs: 3200,
+                text: subtitleConfig.sampleText,
+              };
+              return (
+                <SubtitleCanvasOverlay
+                  width={outputDimensions.width}
+                  height={outputDimensions.height}
+                  style={subtitleConfig.style}
+                  cues={[sampleCue]}
+                  currentMs={sampleNowMs}
+                  className="absolute inset-0 z-25 w-full h-full object-contain"
+                />
+              );
+            }
+            return null;
+          })()}
+
           {/* Overlay de cuenta atrás */}
           {status === 'countdown' && countdownValue > 0 && (
             <div className="absolute inset-0 z-30 bg-black/65 flex flex-col items-center justify-center">
@@ -774,6 +864,14 @@ export function StudioStage({
               />
             </div>
           </div>
+          {subtitleConfig.enabled && (
+            <div className="flex items-center gap-2 whitespace-nowrap">
+              <span>Subtítulos:</span>
+              <span className={isSpeechListening ? 'text-[#4ADE80]' : 'text-[#CBD5E1]'}>
+                {isSpeechListening ? 'Escuchando dictado' : 'Listos para grabar'}
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-3 text-[11px] text-[#94A3B8] whitespace-nowrap">

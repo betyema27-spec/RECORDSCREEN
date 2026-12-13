@@ -1,11 +1,15 @@
+import { useEffect, useRef, useState } from 'react';
 import { Download, Film, Play, Trash2 } from 'lucide-react';
 import type { RecordingItem } from '../types/studio';
 import { formatBytes, formatDuration } from '../utils/masks';
+import { SubtitleCanvasOverlay } from './SubtitleCanvasOverlay';
+import { SubtitleEditorPanel } from './SubtitleEditorPanel';
 
 interface RecordingsViewProps {
   recordings: RecordingItem[];
   selectedId: string | null;
   onSelect: (id: string) => void;
+  onUpdateRecording: (id: string, updater: (item: RecordingItem) => RecordingItem) => void;
   onExport: (item: RecordingItem) => void;
   onDelete: (id: string) => void;
   onBackToStudio: () => void;
@@ -15,12 +19,27 @@ export function RecordingsView({
   recordings,
   selectedId,
   onSelect,
+  onUpdateRecording,
   onExport,
   onDelete,
   onBackToStudio,
 }: RecordingsViewProps) {
   const activeItem =
     recordings.find((r) => r.id === selectedId) ?? recordings[0] ?? null;
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [currentPlaybackMs, setCurrentPlaybackMs] = useState<number>(0);
+
+  useEffect(() => {
+    setCurrentPlaybackMs(0);
+  }, [activeItem?.id]);
+
+  const handleSeekToMs = (ms: number) => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    vid.currentTime = Math.max(0, ms / 1000);
+    setCurrentPlaybackMs(ms);
+  };
 
   if (recordings.length === 0) {
     return (
@@ -34,7 +53,7 @@ export function RecordingsView({
               Aún no hay grabaciones
             </h1>
             <p className="text-sm text-[#94A3B8]">
-              Cuando detengas una grabación en el estudio, aparecerá aquí lista para previsualizar y exportar en MP4, WebM, MOV, MKV, AVI o GIF.
+              Cuando detengas una grabación en el estudio, aparecerá aquí lista para editar subtítulos y exportar en MP4, WebM, MOV, MKV, AVI o GIF.
             </p>
           </div>
           <button
@@ -52,10 +71,10 @@ export function RecordingsView({
   return (
     <main className="flex-1 flex overflow-hidden bg-[#0B0E14]">
       {/* Lista lateral de tomas */}
-      <div className="w-[360px] shrink-0 border-r border-[#1E2533] bg-[#121721] flex flex-col">
-        <div className="px-5 py-3.5 border-b border-[#1E2533] flex items-center justify-between">
+      <div className="w-[260px] shrink-0 border-r border-[#1E2533] bg-[#121721] flex flex-col">
+        <div className="px-4 py-3.5 border-b border-[#1E2533] flex items-center justify-between">
           <h1 className="font-display text-sm font-semibold text-[#F1F5F9]">
-            Grabaciones de esta sesión
+            Grabaciones
           </h1>
           <span className="font-mono-tabular text-xs text-[#94A3B8]">
             {recordings.length}
@@ -68,7 +87,7 @@ export function RecordingsView({
             return (
               <div
                 key={item.id}
-                className={`p-4 flex items-start justify-between gap-3 transition-colors ${
+                className={`p-3.5 flex items-start justify-between gap-2 transition-colors ${
                   isSelected ? 'bg-[#18202E]' : 'hover:bg-[#151B27]'
                 }`}
               >
@@ -77,13 +96,13 @@ export function RecordingsView({
                   onClick={() => onSelect(item.id)}
                   className="flex-1 text-left min-w-0 cursor-pointer"
                 >
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5">
                     <Play className="w-3.5 h-3.5 text-[#3B82F6] shrink-0" aria-hidden="true" />
-                    <span className="text-sm font-medium text-[#F1F5F9] truncate">
+                    <span className="text-xs font-medium text-[#F1F5F9] truncate">
                       {item.name}
                     </span>
                   </div>
-                  <div className="mt-1 flex items-center gap-2 text-xs text-[#94A3B8] font-mono-tabular">
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[#94A3B8] font-mono-tabular">
                     <span>{formatDuration(item.durationMs)}</span>
                     <span aria-hidden="true">·</span>
                     <span>
@@ -92,6 +111,11 @@ export function RecordingsView({
                     <span aria-hidden="true">·</span>
                     <span>{formatBytes(item.sizeBytes)}</span>
                   </div>
+                  {item.subtitles.length > 0 && (
+                    <p className="mt-1 text-[11px] text-[#60A5FA]">
+                      {item.subtitles.length} subtítulos
+                    </p>
+                  )}
                 </button>
 
                 <div className="flex items-center gap-1 shrink-0">
@@ -118,43 +142,106 @@ export function RecordingsView({
         </div>
       </div>
 
-      {/* Reproductor principal */}
+      {/* Reproductor principal con vista previa en tiempo real de subtítulos */}
       {activeItem && (
-        <div className="flex-1 p-8 flex flex-col justify-between overflow-y-auto">
-          <div className="max-w-4xl w-full mx-auto space-y-5">
-            <div className="flex items-center justify-between gap-4">
-              <div className="min-w-0">
-                <h2 className="font-display text-xl font-semibold text-[#F1F5F9] truncate">
-                  {activeItem.name}
-                </h2>
-                <p className="mt-0.5 text-xs text-[#94A3B8] font-mono-tabular">
-                  {new Date(activeItem.createdAt).toLocaleString('es-ES')} · {activeItem.width} ×{' '}
-                  {activeItem.height} px · {formatDuration(activeItem.durationMs)} ·{' '}
-                  {formatBytes(activeItem.sizeBytes)}
-                </p>
+        <>
+          <div className="flex-1 min-w-0 p-6 flex flex-col justify-between overflow-y-auto">
+            <div className="max-w-4xl w-full mx-auto space-y-4">
+              <div className="flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <h2 className="font-display text-lg font-semibold text-[#F1F5F9] truncate">
+                    {activeItem.name}
+                  </h2>
+                  <p className="mt-0.5 text-xs text-[#94A3B8] font-mono-tabular">
+                    {new Date(activeItem.createdAt).toLocaleString('es-ES')} · {activeItem.width} ×{' '}
+                    {activeItem.height} px · {formatDuration(activeItem.durationMs)} ·{' '}
+                    {formatBytes(activeItem.sizeBytes)}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => onExport(activeItem)}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#3B82F6] hover:bg-[#2563EB] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Download className="w-4 h-4" aria-hidden="true" />
+                  Exportar video
+                </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => onExport(activeItem)}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#3B82F6] hover:bg-[#2563EB] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Download className="w-4 h-4" aria-hidden="true" />
-                Exportar video
-              </button>
-            </div>
+              <div className="rounded-xl bg-black border border-[#1E2533] p-2 flex items-center justify-center shadow-2xl">
+                <div
+                  className="relative w-full max-h-[62vh] overflow-hidden rounded-lg bg-black"
+                  style={{
+                    aspectRatio: `${activeItem.width} / ${Math.max(1, activeItem.height)}`,
+                  }}
+                >
+                  <video
+                    ref={videoRef}
+                    key={activeItem.id}
+                    src={activeItem.url}
+                    controls
+                    playsInline
+                    onTimeUpdate={(e) =>
+                      setCurrentPlaybackMs(Math.round(e.currentTarget.currentTime * 1000))
+                    }
+                    onSeeked={(e) =>
+                      setCurrentPlaybackMs(Math.round(e.currentTarget.currentTime * 1000))
+                    }
+                    className="w-full h-full object-contain block"
+                  />
 
-            <div className="rounded-xl overflow-hidden bg-black border border-[#1E2533] aspect-video flex items-center justify-center shadow-2xl">
-              <video
-                key={activeItem.id}
-                src={activeItem.url}
-                controls
-                playsInline
-                className="w-full h-full object-contain"
-              />
+                  {activeItem.burnSubtitlesOnExport && activeItem.subtitles.length > 0 && (
+                    <SubtitleCanvasOverlay
+                      width={activeItem.width}
+                      height={activeItem.height}
+                      style={activeItem.subtitleStyle}
+                      cues={activeItem.subtitles}
+                      videoRef={videoRef}
+                      className="absolute inset-0 w-full h-full pointer-events-none"
+                    />
+                  )}
+                </div>
+              </div>
+
+              <p className="text-xs text-[#94A3B8]">
+                {activeItem.subtitles.length > 0
+                  ? activeItem.burnSubtitlesOnExport
+                    ? 'Los subtítulos mostrados arriba se incrustarán en el video final al pulsar Exportar video.'
+                    : 'Incrustación desactivada: el video se exportará limpio sin subtítulos.'
+                  : 'Puedes añadir o dictar subtítulos en el panel derecho antes de exportar.'}
+              </p>
             </div>
           </div>
-        </div>
+
+          <SubtitleEditorPanel
+            cues={activeItem.subtitles}
+            style={activeItem.subtitleStyle}
+            burnOnExport={activeItem.burnSubtitlesOnExport}
+            currentPlaybackMs={currentPlaybackMs}
+            durationMs={activeItem.durationMs}
+            recordingName={activeItem.name}
+            onChangeCues={(nextCues) =>
+              onUpdateRecording(activeItem.id, (prev) => ({
+                ...prev,
+                subtitles: nextCues,
+              }))
+            }
+            onChangeStyle={(updater) =>
+              onUpdateRecording(activeItem.id, (prev) => ({
+                ...prev,
+                subtitleStyle: updater(prev.subtitleStyle),
+              }))
+            }
+            onToggleBurnOnExport={(burn) =>
+              onUpdateRecording(activeItem.id, (prev) => ({
+                ...prev,
+                burnSubtitlesOnExport: burn,
+              }))
+            }
+            onSeekToMs={handleSeekToMs}
+          />
+        </>
       )}
     </main>
   );

@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Download, Film, Loader2, X } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { Captions, Download, Film, Loader2, X } from 'lucide-react';
 import type {
   ExportFormat,
   ExportQuality,
@@ -8,10 +8,13 @@ import type {
 } from '../types/studio';
 import { transcodeInBrowser } from '../utils/clientExport';
 import { formatBytes, formatDuration } from '../utils/masks';
+import { burnSubtitlesIntoVideoBlob } from '../utils/subtitleExport';
+import { SubtitleCanvasOverlay } from './SubtitleCanvasOverlay';
 
 interface ExportModalProps {
   recording: RecordingItem;
   onClose: () => void;
+  onOpenSubtitleEditor?: () => void;
 }
 
 const FORMAT_OPTIONS: {
@@ -28,10 +31,17 @@ const FORMAT_OPTIONS: {
   { id: 'gif', label: 'GIF', codec: 'Animado sin audio', desc: 'Clips cortos compartibles' },
 ];
 
-export function ExportModal({ recording, onClose }: ExportModalProps) {
+export function ExportModal({
+  recording,
+  onClose,
+  onOpenSubtitleEditor,
+}: ExportModalProps) {
   const [format, setFormat] = useState<ExportFormat>('mp4');
   const [quality, setQuality] = useState<ExportQuality>('high');
   const [resolution, setResolution] = useState<ExportResolution>('original');
+  const [burnSubtitles, setBurnSubtitles] = useState<boolean>(
+    recording.burnSubtitlesOnExport && recording.subtitles.length > 0,
+  );
   const [fileName, setFileName] = useState(
     recording.name.toLowerCase().replace(/[^a-z0-9-_]+/gi, '-'),
   );
@@ -40,6 +50,11 @@ export function ExportModal({ recording, onClose }: ExportModalProps) {
   const [exportStatusLabel, setExportStatusLabel] = useState<string>('');
   const [exportError, setExportError] = useState<string | null>(null);
   const [exportSuccess, setExportSuccess] = useState<string | null>(null);
+
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  const hasSubtitles = recording.subtitles.length > 0;
+  const shouldBurnSubtitles = hasSubtitles && burnSubtitles;
 
   const triggerDownload = (blob: Blob, ext: string) => {
     const cleanBase = fileName.trim() || 'grabacion-kromarec';
@@ -60,6 +75,7 @@ export function ExportModal({ recording, onClose }: ExportModalProps) {
     setExportStatusLabel('');
 
     const isNativeMatch =
+      !shouldBurnSubtitles &&
       ((format === 'webm' && recording.mimeType.includes('webm')) ||
         (format === 'mp4' && recording.mimeType.includes('mp4'))) &&
       quality === 'high' &&
@@ -73,25 +89,52 @@ export function ExportModal({ recording, onClose }: ExportModalProps) {
 
     setIsExporting(true);
     try {
-      const inputExt = recording.mimeType.includes('mp4') ? 'mp4' : 'webm';
+      let sourceBlob = recording.blob;
+      let inputExt = recording.mimeType.includes('mp4') ? 'mp4' : 'webm';
+
+      // Paso 1: Si hay subtítulos activos, incrustarlos recién en el momento de exportar
+      if (shouldBurnSubtitles) {
+        const burnedBlob = await burnSubtitlesIntoVideoBlob(
+          recording,
+          resolution,
+          quality,
+          (pct, label) => {
+            const scaledPct = format === 'webm' ? pct : Math.round(pct * 0.55);
+            setExportProgress(scaledPct);
+            setExportStatusLabel(label);
+          },
+        );
+
+        if (format === 'webm') {
+          triggerDownload(burnedBlob, 'webm');
+          setExportSuccess(
+            `Exportado en WEBM con subtítulos incrustados (${formatBytes(burnedBlob.size)}).`,
+          );
+          return;
+        }
+
+        sourceBlob = burnedBlob;
+        inputExt = 'webm';
+      }
+
       const query = new URLSearchParams({
         format,
         quality,
-        resolution,
+        resolution: shouldBurnSubtitles ? 'original' : resolution,
       });
 
       let serverBlob: Blob | null = null;
       let shouldFallbackToBrowser = false;
 
       try {
-        setExportStatusLabel(`Procesando ${format.toUpperCase()}...`);
+        setExportStatusLabel(`Convirtiendo a ${format.toUpperCase()}...`);
         const response = await fetch(`/api/export?${query.toString()}`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/octet-stream',
             'X-Input-Ext': inputExt,
           },
-          body: recording.blob,
+          body: sourceBlob,
         });
 
         if (response.ok) {
@@ -102,7 +145,6 @@ export function ExportModal({ recording, onClose }: ExportModalProps) {
           response.status === 501 ||
           response.status === 503
         ) {
-          // Hosting estático (como GitHub Pages) o servidor sin FFmpeg: convertir en el navegador
           shouldFallbackToBrowser = true;
         } else {
           let errText = 'No se pudo convertir el video.';
@@ -124,20 +166,27 @@ export function ExportModal({ recording, onClose }: ExportModalProps) {
 
       const outBlob = shouldFallbackToBrowser
         ? await transcodeInBrowser(
-            recording.blob,
+            sourceBlob,
             inputExt,
             format,
             quality,
-            resolution,
+            shouldBurnSubtitles ? 'original' : resolution,
             (pct, label) => {
-              setExportProgress(pct);
+              const adjusted = shouldBurnSubtitles
+                ? 55 + Math.round(pct * 0.45)
+                : pct;
+              setExportProgress(adjusted);
               setExportStatusLabel(label);
             },
           )
         : serverBlob!;
 
       triggerDownload(outBlob, format);
-      setExportSuccess(`Exportado como ${format.toUpperCase()} (${formatBytes(outBlob.size)}).`);
+      setExportSuccess(
+        `Exportado como ${format.toUpperCase()}${
+          shouldBurnSubtitles ? ' con subtítulos' : ''
+        } (${formatBytes(outBlob.size)}).`,
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Error durante la exportación.';
       setExportError(msg);
@@ -188,13 +237,31 @@ export function ExportModal({ recording, onClose }: ExportModalProps) {
         <div className="p-6 overflow-y-auto grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Vista previa */}
           <div className="lg:col-span-7 space-y-3">
-            <div className="rounded-lg overflow-hidden bg-[#0B0E14] border border-[#1E2533] aspect-video flex items-center justify-center">
-              <video
-                src={recording.url}
-                controls
-                playsInline
-                className="w-full h-full object-contain"
-              />
+            <div className="rounded-lg overflow-hidden bg-[#0B0E14] border border-[#1E2533] p-1 flex items-center justify-center">
+              <div
+                className="relative w-full max-h-[340px] bg-black"
+                style={{
+                  aspectRatio: `${recording.width} / ${Math.max(1, recording.height)}`,
+                }}
+              >
+                <video
+                  ref={previewVideoRef}
+                  src={recording.url}
+                  controls
+                  playsInline
+                  className="w-full h-full object-contain block"
+                />
+                {shouldBurnSubtitles && (
+                  <SubtitleCanvasOverlay
+                    width={recording.width}
+                    height={recording.height}
+                    style={recording.subtitleStyle}
+                    cues={recording.subtitles}
+                    videoRef={previewVideoRef}
+                    className="absolute inset-0 w-full h-full pointer-events-none"
+                  />
+                )}
+              </div>
             </div>
 
             <label className="block space-y-1.5">
@@ -212,6 +279,46 @@ export function ExportModal({ recording, onClose }: ExportModalProps) {
                 </span>
               </div>
             </label>
+
+            {/* Control de incrustación de subtítulos */}
+            <div className="p-3 rounded-lg bg-[#0B0E14] border border-[#1E2533] flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-xs font-medium text-[#F1F5F9]">
+                  <Captions className="w-4 h-4 text-[#3B82F6] shrink-0" aria-hidden="true" />
+                  <span>
+                    {hasSubtitles
+                      ? `Incrustar ${recording.subtitles.length} subtítulos al video`
+                      : 'Sin subtítulos generados'}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[11px] text-[#94A3B8]">
+                  {hasSubtitles
+                    ? 'Se renderizan permanentemente sobre el video durante la exportación.'
+                    : 'Puedes añadir o dictar subtítulos desde el editor antes de exportar.'}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {onOpenSubtitleEditor && (
+                  <button
+                    type="button"
+                    onClick={onOpenSubtitleEditor}
+                    className="px-2.5 py-1.5 rounded-md bg-[#121721] hover:bg-[#1E2533] border border-[#1E2533] text-xs text-[#CBD5E1] cursor-pointer whitespace-nowrap"
+                  >
+                    Editar
+                  </button>
+                )}
+                {hasSubtitles && (
+                  <input
+                    type="checkbox"
+                    checked={burnSubtitles}
+                    onChange={(e) => setBurnSubtitles(e.target.checked)}
+                    aria-label="Incrustar subtítulos en la exportación"
+                    className="w-4 h-4 accent-[#3B82F6] cursor-pointer"
+                  />
+                )}
+              </div>
+            </div>
           </div>
 
           {/* Configuración de formato */}

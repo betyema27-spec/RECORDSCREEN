@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type {
-  CameraConfig,
-  CaptureMode,
-  CropArea,
-  RecordingItem,
-  RecordingSettings,
-  RecordingStatus,
+import {
+  DEFAULT_SUBTITLE_STYLE,
+  type CameraConfig,
+  type CaptureMode,
+  type CropArea,
+  type RecordingItem,
+  type RecordingSettings,
+  type RecordingStatus,
 } from '../types/studio';
 import { drawCameraMaskOnCanvas, getAspectMultiplier } from '../utils/masks';
 
@@ -85,6 +86,13 @@ export function useScreenRecorder({
   // Cronómetro preciso con soporte de pausa
   const activeRunStartRef = useRef<number>(0);
   const accumulatedMsRef = useRef<number>(0);
+
+  const getActiveElapsedMs = useCallback(() => {
+    if (status === 'recording' && activeRunStartRef.current > 0) {
+      return accumulatedMsRef.current + (Date.now() - activeRunStartRef.current);
+    }
+    return accumulatedMsRef.current;
+  }, [status]);
 
   useEffect(() => {
     if (status !== 'recording') return;
@@ -507,6 +515,9 @@ export function useScreenRecorder({
         width: canvas.width,
         height: canvas.height,
         hasAudio: Boolean(mixedAudio && mixedAudio.getAudioTracks().length > 0),
+        subtitles: [],
+        subtitleStyle: { ...DEFAULT_SUBTITLE_STYLE },
+        burnSubtitlesOnExport: false,
       });
 
       accumulatedMsRef.current = 0;
@@ -621,5 +632,6 @@ export function useScreenRecorder({
     resumeRecording,
     stopRecording,
     computeOutputDimensions,
+    getActiveElapsedMs,
   };
 }

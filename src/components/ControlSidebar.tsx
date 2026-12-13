@@ -1,12 +1,18 @@
+import { useState } from 'react';
 import {
   Camera,
+  Captions,
   Crop,
+  Eye,
   FlipHorizontal,
   Mic,
   MicOff,
   Monitor,
+  Play,
   RefreshCw,
   RotateCcw,
+  Sliders,
+  Square,
   VideoOff,
   Volume2,
   VolumeX,
@@ -21,9 +27,12 @@ import type {
   MediaDeviceOption,
   PolygonPreset,
   RecordingSettings,
+  SubtitleDictationConfig,
+  SubtitleLanguage,
 } from '../types/studio';
 import { getActivePolygonPoints, getPresetDefaultPoints } from '../utils/masks';
 import { PolygonEditor } from './PolygonEditor';
+import { SubtitleStylePanel } from './SubtitleStylePanel';
 
 interface ControlSidebarProps {
   captureMode: CaptureMode;
@@ -57,6 +66,17 @@ interface ControlSidebarProps {
 
   settings: RecordingSettings;
   onSettingsChange: (updater: (prev: RecordingSettings) => RecordingSettings) => void;
+
+  subtitleConfig: SubtitleDictationConfig;
+  onSubtitleConfigChange: (
+    updater: (prev: SubtitleDictationConfig) => SubtitleDictationConfig,
+  ) => void;
+  speechSupported: boolean;
+  isSpeechListening: boolean;
+  isTestingDictation: boolean;
+  onToggleTestingDictation: () => void;
+  speechError: string | null;
+  onReplaySubtitleSample: () => void;
 }
 
 const POLYGON_PRESETS: { id: PolygonPreset; label: string }[] = [
@@ -70,6 +90,16 @@ const POLYGON_PRESETS: { id: PolygonPreset; label: string }[] = [
 ];
 
 const BORDER_COLORS = ['#F1F5F9', '#3B82F6', '#E11D48', '#10B981', '#F59E0B', '#0F172A'];
+
+const LANGUAGE_OPTIONS: { id: SubtitleLanguage; label: string }[] = [
+  { id: 'es-ES', label: 'Español (España)' },
+  { id: 'es-MX', label: 'Español (México)' },
+  { id: 'es-AR', label: 'Español (Argentina)' },
+  { id: 'es-CO', label: 'Español (Colombia)' },
+  { id: 'en-US', label: 'Inglés (EE. UU.)' },
+  { id: 'pt-BR', label: 'Portugués (Brasil)' },
+  { id: 'fr-FR', label: 'Francés' },
+];
 
 export function ControlSidebar({
   captureMode,
@@ -99,7 +129,16 @@ export function ControlSidebar({
   onRefreshDevices,
   settings,
   onSettingsChange,
+  subtitleConfig,
+  onSubtitleConfigChange,
+  speechSupported,
+  isSpeechListening,
+  isTestingDictation,
+  onToggleTestingDictation,
+  speechError,
+  onReplaySubtitleSample,
 }: ControlSidebarProps) {
+  const [sidebarTab, setSidebarTab] = useState<'sources' | 'subtitles'>('sources');
   const activePolyPoints = getActivePolygonPoints(cameraConfig);
 
   const applyCropPreset = (ratio: number | null) => {
@@ -156,7 +195,44 @@ export function ControlSidebar({
   };
 
   return (
-    <aside className="w-[330px] shrink-0 border-r border-[#1E2533] bg-[#121721] overflow-y-auto flex flex-col divide-y divide-[#1E2533]">
+    <aside className="w-[340px] shrink-0 border-r border-[#1E2533] bg-[#121721] flex flex-col overflow-hidden">
+      {/* Selector superior de sección */}
+      <div className="p-2.5 border-b border-[#1E2533] bg-[#0E131C] shrink-0">
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#0B0E14] border border-[#1E2533]">
+          <button
+            type="button"
+            onClick={() => setSidebarTab('sources')}
+            className={`py-1.5 px-2 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              sidebarTab === 'sources'
+                ? 'bg-[#1E2533] text-[#F1F5F9]'
+                : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+            }`}
+          >
+            <Sliders className="w-3.5 h-3.5" aria-hidden="true" />
+            Fuentes y cámara
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSidebarTab('subtitles');
+              if (!subtitleConfig.showPreviewSample && !isTestingDictation) {
+                onSubtitleConfigChange((prev) => ({ ...prev, showPreviewSample: true }));
+              }
+            }}
+            className={`py-1.5 px-2 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              sidebarTab === 'subtitles'
+                ? 'bg-[#1E2533] text-[#F1F5F9]'
+                : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+            }`}
+          >
+            <Captions className="w-3.5 h-3.5" aria-hidden="true" />
+            Subtítulos
+          </button>
+        </div>
+      </div>
+
+      {sidebarTab === 'sources' ? (
+        <div className="flex-1 overflow-y-auto flex flex-col divide-y divide-[#1E2533]">
       {/* SECCIÓN 1: CAPTURA DE PANTALLA */}
       <section className="p-4 space-y-3.5">
         <div className="flex items-center justify-between">
@@ -847,6 +923,149 @@ export function ControlSidebar({
           )}
         </div>
       </section>
+        </div>
+      ) : (
+        <div className="flex-1 overflow-y-auto flex flex-col divide-y divide-[#1E2533]">
+          {/* Dictado de voz en el navegador */}
+          <section className="p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-xs font-semibold tracking-wide text-[#CBD5E1]">
+                Dictado de voz en Chrome
+              </h2>
+              <button
+                type="button"
+                onClick={() =>
+                  onSubtitleConfigChange((prev) => ({ ...prev, enabled: !prev.enabled }))
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  subtitleConfig.enabled
+                    ? 'bg-[#3B82F6] text-white'
+                    : 'bg-[#0B0E14] border border-[#1E2533] text-[#94A3B8] hover:text-[#F1F5F9]'
+                }`}
+              >
+                {subtitleConfig.enabled ? 'Activado' : 'Desactivado'}
+              </button>
+            </div>
+
+            <p className="text-[11px] text-[#94A3B8] leading-relaxed">
+              Transcribe tu voz en tiempo real directamente en el navegador sin claves ni APIs externas. Los subtítulos se editan tras grabar y solo se incrustan al exportar.
+            </p>
+
+            {!speechSupported && (
+              <div className="p-2.5 rounded-lg bg-[#F59E0B]/10 border border-[#F59E0B]/30 text-[11px] text-[#FDE68A] leading-snug">
+                Tu navegador no expone dictado Web Speech API. Usa Google Chrome o Microsoft Edge para transcripción automática, o añade/edita subtítulos manualmente después de grabar.
+              </div>
+            )}
+
+            {speechError && (
+              <div className="p-2.5 rounded-lg bg-[#DC2626]/15 border border-[#DC2626]/40 text-[11px] text-[#FCA5A5] leading-snug">
+                {speechError}
+              </div>
+            )}
+
+            <label className="block space-y-1">
+              <span className="block text-[11px] text-[#94A3B8]">Idioma de dictado</span>
+              <select
+                value={subtitleConfig.language}
+                onChange={(e) =>
+                  onSubtitleConfigChange((prev) => ({
+                    ...prev,
+                    language: e.target.value as SubtitleLanguage,
+                  }))
+                }
+                className="w-full h-8 px-2.5 rounded-md bg-[#0B0E14] border border-[#1E2533] text-xs text-[#F1F5F9] focus:outline-none focus:border-[#3B82F6]"
+              >
+                {LANGUAGE_OPTIONS.map((lang) => (
+                  <option key={lang.id} value={lang.id}>
+                    {lang.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={!speechSupported || !subtitleConfig.enabled}
+                onClick={onToggleTestingDictation}
+                className={`flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 ${
+                  isTestingDictation && isSpeechListening
+                    ? 'bg-[#16A34A]/20 border-[#16A34A]/50 text-[#4ADE80]'
+                    : 'bg-[#0B0E14] hover:bg-[#18202E] border-[#1E2533] text-[#CBD5E1]'
+                }`}
+              >
+                {isTestingDictation ? (
+                  <>
+                    <Square className="w-3 h-3 fill-current" aria-hidden="true" />
+                    Detener prueba
+                  </>
+                ) : (
+                  <>
+                    <Mic className="w-3.5 h-3.5 text-[#3B82F6]" aria-hidden="true" />
+                    Probar dictado
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  onSubtitleConfigChange((prev) => ({
+                    ...prev,
+                    showPreviewSample: !prev.showPreviewSample,
+                  }))
+                }
+                className={`inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  subtitleConfig.showPreviewSample
+                    ? 'bg-[#1E2533] border-[#3B82F6]/60 text-[#F1F5F9]'
+                    : 'bg-[#0B0E14] border-[#1E2533] text-[#94A3B8] hover:text-[#F1F5F9]'
+                }`}
+              >
+                <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                Muestra
+              </button>
+            </div>
+
+            {subtitleConfig.showPreviewSample && (
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={subtitleConfig.sampleText}
+                  onChange={(e) =>
+                    onSubtitleConfigChange((prev) => ({
+                      ...prev,
+                      sampleText: e.target.value,
+                    }))
+                  }
+                  placeholder="Texto de muestra en el lienzo..."
+                  className="flex-1 h-8 px-2.5 rounded-md bg-[#0B0E14] border border-[#1E2533] text-xs text-[#F1F5F9] focus:outline-none focus:border-[#3B82F6]"
+                />
+                <button
+                  type="button"
+                  onClick={onReplaySubtitleSample}
+                  title="Repetir animación"
+                  className="h-8 px-2.5 rounded-md bg-[#0B0E14] hover:bg-[#1E2533] border border-[#1E2533] text-[#CBD5E1] cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </section>
+
+          {/* Estilos y efectos previos */}
+          <section className="p-4">
+            <SubtitleStylePanel
+              style={subtitleConfig.style}
+              onChange={(updater) =>
+                onSubtitleConfigChange((prev) => ({
+                  ...prev,
+                  style: updater(prev.style),
+                }))
+              }
+            />
+          </section>
+        </div>
+      )}
     </aside>
   );
 }
