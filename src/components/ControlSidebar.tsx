@@ -72,10 +72,15 @@ interface ControlSidebarProps {
     updater: (prev: SubtitleDictationConfig) => SubtitleDictationConfig,
   ) => void;
   speechSupported: boolean;
+  webSpeechSupported: boolean;
   isSpeechListening: boolean;
   isTestingDictation: boolean;
   onToggleTestingDictation: () => void;
   speechError: string | null;
+  whisperState: 'idle' | 'loading' | 'ready' | 'error';
+  whisperProgress: number;
+  whisperLabel: string;
+  onPreloadWhisper: () => void;
   onReplaySubtitleSample: () => void;
 }
 
@@ -132,10 +137,15 @@ export function ControlSidebar({
   subtitleConfig,
   onSubtitleConfigChange,
   speechSupported,
+  webSpeechSupported,
   isSpeechListening,
   isTestingDictation,
   onToggleTestingDictation,
   speechError,
+  whisperState,
+  whisperProgress,
+  whisperLabel,
+  onPreloadWhisper,
   onReplaySubtitleSample,
 }: ControlSidebarProps) {
   const [sidebarTab, setSidebarTab] = useState<'sources' | 'subtitles'>('sources');
@@ -930,7 +940,7 @@ export function ControlSidebar({
           <section className="p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-display text-xs font-semibold tracking-wide text-[#CBD5E1]">
-                Dictado de voz en Chrome
+                Transcripción en navegador
               </h2>
               <button
                 type="button"
@@ -947,19 +957,113 @@ export function ControlSidebar({
               </button>
             </div>
 
-            <p className="text-[11px] text-[#94A3B8] leading-relaxed">
-              Transcribe tu voz en tiempo real directamente en el navegador sin claves ni APIs externas. Los subtítulos se editan tras grabar y solo se incrustan al exportar.
-            </p>
+            <div className="space-y-1.5">
+              <span className="block text-[11px] text-[#94A3B8]">Motor (sin APIs ni nube)</span>
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#0B0E14] border border-[#1E2533]">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSubtitleConfigChange((prev) => ({ ...prev, engine: 'webspeech' }))
+                  }
+                  className={`py-1.5 px-1.5 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    subtitleConfig.engine === 'webspeech'
+                      ? 'bg-[#1E2533] text-[#F1F5F9]'
+                      : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                  }`}
+                >
+                  Dictado directo
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSubtitleConfigChange((prev) => ({ ...prev, engine: 'whisper' }))
+                  }
+                  className={`py-1.5 px-1.5 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    subtitleConfig.engine === 'whisper'
+                      ? 'bg-[#1E2533] text-[#F1F5F9]'
+                      : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                  }`}
+                >
+                  Whisper local
+                </button>
+              </div>
+              <p className="text-[11px] text-[#94A3B8] leading-snug">
+                {subtitleConfig.engine === 'webspeech'
+                  ? 'Usa el dictado nativo de Chrome en tiempo real. Los subtítulos se editan tras grabar y solo se incrustan al exportar.'
+                  : 'Descarga y ejecuta Whisper directamente en Chrome/Chromium sin claves API. Ideal si Chromium bloquea el dictado directo.'}
+              </p>
+            </div>
 
-            {!speechSupported && (
-              <div className="p-2.5 rounded-lg bg-[#F59E0B]/10 border border-[#F59E0B]/30 text-[11px] text-[#FDE68A] leading-snug">
-                Tu navegador no expone dictado Web Speech API. Usa Google Chrome o Microsoft Edge para transcripción automática, o añade/edita subtítulos manualmente después de grabar.
+            {subtitleConfig.engine === 'webspeech' && !webSpeechSupported && (
+              <div className="p-2.5 rounded-lg bg-[#F59E0B]/10 border border-[#F59E0B]/30 space-y-2 text-[11px] text-[#FDE68A] leading-snug">
+                <p>
+                  Este navegador no expone Web Speech API. Puedes usar Whisper local para transcribir directamente en el navegador.
+                </p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSubtitleConfigChange((prev) => ({ ...prev, engine: 'whisper' }))
+                  }
+                  className="w-full py-1 px-2 rounded bg-[#F59E0B] hover:bg-[#D97706] text-[#0B0E14] font-semibold cursor-pointer"
+                >
+                  Cambiar a Whisper local
+                </button>
+              </div>
+            )}
+
+            {subtitleConfig.engine === 'whisper' && (
+              <div className="p-2.5 rounded-lg bg-[#0B0E14] border border-[#1E2533] space-y-2">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-[#CBD5E1] truncate">
+                    {whisperState === 'ready'
+                      ? 'Modelo Whisper en caché listo'
+                      : whisperState === 'loading'
+                      ? whisperLabel || 'Descargando modelo...'
+                      : 'Modelo local (~40 MB, 1 sola vez)'}
+                  </span>
+                  {whisperState === 'loading' && (
+                    <span className="font-mono-tabular text-[#60A5FA] shrink-0">
+                      {whisperProgress}%
+                    </span>
+                  )}
+                </div>
+                {whisperState === 'loading' && (
+                  <div className="h-1.5 w-full rounded-full bg-[#121721] overflow-hidden">
+                    <div
+                      className="h-full bg-[#3B82F6] transition-[width] duration-150"
+                      style={{ width: `${whisperProgress}%` }}
+                    />
+                  </div>
+                )}
+                {whisperState !== 'ready' && (
+                  <button
+                    type="button"
+                    disabled={whisperState === 'loading'}
+                    onClick={onPreloadWhisper}
+                    className="w-full py-1.5 px-2.5 rounded-md bg-[#1E2533] hover:bg-[#273145] disabled:opacity-50 text-xs font-medium text-[#F1F5F9] cursor-pointer"
+                  >
+                    {whisperState === 'loading'
+                      ? 'Descargando Whisper...'
+                      : 'Descargar Whisper ahora'}
+                  </button>
+                )}
               </div>
             )}
 
             {speechError && (
-              <div className="p-2.5 rounded-lg bg-[#DC2626]/15 border border-[#DC2626]/40 text-[11px] text-[#FCA5A5] leading-snug">
-                {speechError}
+              <div className="p-2.5 rounded-lg bg-[#DC2626]/15 border border-[#DC2626]/40 text-[11px] text-[#FCA5A5] space-y-1.5 leading-snug">
+                <p>{speechError}</p>
+                {subtitleConfig.engine === 'webspeech' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onSubtitleConfigChange((prev) => ({ ...prev, engine: 'whisper' }))
+                    }
+                    className="underline text-[#FDE68A] hover:text-white cursor-pointer"
+                  >
+                    Cambiar a Whisper local en navegador
+                  </button>
+                )}
               </div>
             )}
 

@@ -65,12 +65,23 @@ export default function App() {
     countdownSeconds: 3,
   });
 
-  const [subtitleConfig, setSubtitleConfig] = useState<SubtitleDictationConfig>({
-    enabled: true,
-    language: 'es-ES',
-    showPreviewSample: false,
-    sampleText: 'Ejemplo de subtítulos en vivo con estilo personalizado',
-    style: { ...DEFAULT_SUBTITLE_STYLE },
+  const [subtitleConfig, setSubtitleConfig] = useState<SubtitleDictationConfig>(() => {
+    const hasWebSpeech =
+      typeof window !== 'undefined' &&
+      Boolean(
+        (window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown })
+          .SpeechRecognition ??
+          (window as unknown as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition,
+      );
+    return {
+      enabled: true,
+      engine: hasWebSpeech ? 'webspeech' : 'whisper',
+      language: 'es-ES',
+      showPreviewSample: false,
+      sampleText:
+        'Ejemplo de subtítulos en vivo configurables directamente en tu navegador',
+      style: { ...DEFAULT_SUBTITLE_STYLE },
+    };
   });
 
   const [isTestingDictation, setIsTestingDictation] = useState(false);
@@ -181,16 +192,25 @@ export default function App() {
 
   const {
     isSupported: speechSupported,
+    webSpeechSupported,
     isListening: isSpeechListening,
     speechError,
     cues: recordedCues,
     interimText: liveInterimText,
+    whisperState,
+    whisperProgress,
+    whisperLabel,
+    preloadWhisper,
     resetCues,
     finalizeAndGetCues,
   } = useSpeechSubtitles({
     enabled: subtitleConfig.enabled,
+    engine: subtitleConfig.engine,
     language: subtitleConfig.language,
+    maxLines: subtitleConfig.style.maxLines,
     status,
+    micStream,
+    micDeviceId: audioConfig.micDeviceId,
     getRecordingElapsedMs: getActiveElapsedMs,
     isTesting: isTestingDictation,
     onError: showError,
@@ -359,10 +379,15 @@ export default function App() {
             subtitleConfig={subtitleConfig}
             onSubtitleConfigChange={setSubtitleConfig}
             speechSupported={speechSupported}
+            webSpeechSupported={webSpeechSupported}
             isSpeechListening={isSpeechListening}
             isTestingDictation={isTestingDictation}
             onToggleTestingDictation={() => setIsTestingDictation((v) => !v)}
             speechError={speechError}
+            whisperState={whisperState}
+            whisperProgress={whisperProgress}
+            whisperLabel={whisperLabel}
+            onPreloadWhisper={preloadWhisper}
             onReplaySubtitleSample={() => setSampleReplayToken((n) => n + 1)}
           />
 
@@ -402,6 +427,7 @@ export default function App() {
         <RecordingsView
           recordings={recordings}
           selectedId={selectedRecordingId}
+          defaultLanguage={subtitleConfig.language}
           onSelect={setSelectedRecordingId}
           onUpdateRecording={handleUpdateRecording}
           onExport={(item) => setExportingRecordingId(item.id)}

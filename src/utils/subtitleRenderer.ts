@@ -191,8 +191,28 @@ export function drawSubtitleOnCanvas(
     wrappedLines.push(currentLine);
   }
 
-  const totalTextHeight = wrappedLines.length * lineHeightPx;
-  const maxRenderedLineWidth = wrappedLines.reduce((max, line) => {
+  // Limitar filas visibles al máximo configurado (por defecto 2 filas) sin perder palabras
+  const maxLines = Math.max(1, Math.round(style.maxLines || 2));
+  let visibleLines = wrappedLines;
+  if (wrappedLines.length > maxLines) {
+    if (cue.id === '__live__') {
+      visibleLines = wrappedLines.slice(-maxLines);
+    } else {
+      const targetWordIdx =
+        style.animation === 'typewriter'
+          ? Math.max(0, visibleWordStrings.length - 1)
+          : Math.max(0, activeWordIdx);
+      let activeLineIndex = wrappedLines.findIndex((line) =>
+        line.some((w) => w.wordIndex === targetWordIdx),
+      );
+      if (activeLineIndex === -1) activeLineIndex = 0;
+      const pageIdx = Math.floor(activeLineIndex / maxLines);
+      visibleLines = wrappedLines.slice(pageIdx * maxLines, (pageIdx + 1) * maxLines);
+    }
+  }
+
+  const totalTextHeight = visibleLines.length * lineHeightPx;
+  const maxRenderedLineWidth = visibleLines.reduce((max, line) => {
     const lw =
       line.reduce((sum, item) => sum + item.width, 0) +
       Math.max(0, line.length - 1) * spaceWidth;
@@ -233,7 +253,7 @@ export function drawSubtitleOnCanvas(
 
   blockTop = Math.max(edgePadY, Math.min(canvasHeight - edgePadY - totalTextHeight, blockTop));
 
-  const positionedLines: PositionedLine[] = wrappedLines.map((line, lineIdx) => {
+  const positionedLines: PositionedLine[] = visibleLines.map((line, lineIdx) => {
     const lw =
       line.reduce((sum, item) => sum + item.width, 0) +
       Math.max(0, line.length - 1) * spaceWidth;
@@ -298,12 +318,13 @@ export function drawSubtitleOnCanvas(
   ctx.scale(animScale, animScale);
   ctx.translate(-blockCenterX, -blockCenterY);
 
-  // 1. Fondos / Resaltado (Caja completa o píldora por línea o palabra activa)
+  // 1. Fondos / Resaltado (100% transparente cuando highlightMode === 'none' o highlightOpacity === 0)
   const padPx = style.highlightPadding * scale;
   const radiusPx = style.highlightRadius * scale;
+  const hasVisibleBg = style.highlightMode !== 'none' && style.highlightOpacity > 0.005;
   const bgRgba = hexToRgba(style.highlightColor, style.highlightOpacity);
 
-  if (style.highlightMode === 'box') {
+  if (hasVisibleBg && style.highlightMode === 'box') {
     ctx.fillStyle = bgRgba;
     drawRoundedRectPath(
       ctx,
@@ -314,7 +335,7 @@ export function drawSubtitleOnCanvas(
       radiusPx,
     );
     ctx.fill();
-  } else if (style.highlightMode === 'line-pill') {
+  } else if (hasVisibleBg && style.highlightMode === 'line-pill') {
     ctx.fillStyle = bgRgba;
     for (const line of positionedLines) {
       drawRoundedRectPath(
@@ -327,7 +348,7 @@ export function drawSubtitleOnCanvas(
       );
       ctx.fill();
     }
-  } else if (style.highlightMode === 'active-word') {
+  } else if (hasVisibleBg && style.highlightMode === 'active-word') {
     ctx.fillStyle = bgRgba;
     for (const line of positionedLines) {
       for (const word of line.words) {

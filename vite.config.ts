@@ -8,7 +8,10 @@ export default defineConfig(() => {
   return {
     base: './',
     optimizeDeps: {
-      exclude: ['@ffmpeg/ffmpeg', '@ffmpeg/util'],
+      exclude: ['@ffmpeg/ffmpeg', '@ffmpeg/util', '@huggingface/transformers'],
+    },
+    worker: {
+      format: 'es' as const,
     },
     plugins: [
       react(),

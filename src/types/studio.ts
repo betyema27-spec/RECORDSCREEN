@@ -113,6 +113,7 @@ export interface SubtitleStyleConfig {
   xPct: number; // 10..90 (%)
   yPct: number; // 8..92 (%)
   maxWidthPct: number; // 35..95 (%)
+  maxLines: number; // 1..5 filas visibles máximo (por defecto 2)
 
   // Tipografía y tamaño
   fontFamily: SubtitleFontFamily;
@@ -165,8 +166,11 @@ export interface SubtitleStyleConfig {
   animationSpeed: SubtitleAnimationSpeed;
 }
 
+export type SubtitleEngine = 'webspeech' | 'whisper';
+
 export interface SubtitleDictationConfig {
   enabled: boolean;
+  engine: SubtitleEngine;
   language: SubtitleLanguage;
   showPreviewSample: boolean;
   sampleText: string;
@@ -179,6 +183,7 @@ export const DEFAULT_SUBTITLE_STYLE: SubtitleStyleConfig = {
   xPct: 50,
   yPct: 86,
   maxWidthPct: 82,
+  maxLines: 2,
 
   fontFamily: 'Montserrat',
   fontSize: 46,
@@ -206,7 +211,7 @@ export const DEFAULT_SUBTITLE_STYLE: SubtitleStyleConfig = {
 
   highlightMode: 'none',
   highlightColor: '#0B0E14',
-  highlightOpacity: 0.78,
+  highlightOpacity: 0,
   highlightPadding: 12,
   highlightRadius: 10,
   activeWordColor: '#FACC15',

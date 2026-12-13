@@ -3,7 +3,6 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
-  Box,
   Layers,
   Palette,
   RotateCcw,
@@ -188,7 +187,7 @@ export function SubtitleStylePanel({ style, onChange }: SubtitleStylePanelProps)
             </div>
           )}
 
-          {/* Alineación y ancho */}
+          {/* Alineación, ancho y máximo de filas */}
           <div className="grid grid-cols-2 gap-2.5 items-end">
             <div className="space-y-1">
               <span className="block text-[11px] text-[#94A3B8]">Alineación</span>
@@ -233,6 +232,32 @@ export function SubtitleStylePanel({ style, onChange }: SubtitleStylePanelProps)
                 onChange={(e) => update('maxWidthPct', Number(e.target.value))}
                 className="studio-range"
               />
+            </div>
+          </div>
+
+          {/* Máximo de filas */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-[#94A3B8]">Máximo de filas visibles</span>
+              <span className="font-mono-tabular text-[#CBD5E1]">
+                {style.maxLines} {style.maxLines === 1 ? 'fila' : 'filas'}
+              </span>
+            </div>
+            <div className="grid grid-cols-5 gap-1 p-1 rounded-lg bg-[#0B0E14] border border-[#1E2533]">
+              {[1, 2, 3, 4, 5].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  onClick={() => update('maxLines', n)}
+                  className={`py-1 rounded font-mono-tabular text-xs font-medium transition-colors cursor-pointer ${
+                    style.maxLines === n
+                      ? 'bg-[#3B82F6] text-white'
+                      : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                  }`}
+                >
+                  {n}
+                </button>
+              ))}
             </div>
           </div>
 
@@ -480,6 +505,124 @@ export function SubtitleStylePanel({ style, onChange }: SubtitleStylePanelProps)
               className="w-7 h-7 rounded border border-[#1E2533] bg-transparent cursor-pointer shrink-0"
             />
           </div>
+
+          {/* Fondo de los subtítulos (por defecto 100% transparente / sin fondo) */}
+          <div className="p-2.5 rounded-lg bg-[#0B0E14] border border-[#1E2533] space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[#E2E8F0]">Fondo del subtítulo</span>
+              <span className="font-mono-tabular text-[11px] text-[#94A3B8]">
+                {style.highlightMode === 'none' || style.highlightOpacity === 0
+                  ? 'Sin fondo (100% transp.)'
+                  : `${Math.round(style.highlightOpacity * 100)}% opacidad`}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1">
+              {(
+                [
+                  { id: 'none', label: 'Sin fondo' },
+                  { id: 'box', label: 'Caja completa' },
+                  { id: 'line-pill', label: 'Píldora línea' },
+                  { id: 'active-word', label: 'Palabra activa' },
+                ] as { id: SubtitleHighlightMode; label: string }[]
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() =>
+                    onChange((prev) => ({
+                      ...prev,
+                      highlightMode: m.id,
+                      highlightOpacity:
+                        m.id === 'none'
+                          ? 0
+                          : prev.highlightOpacity === 0
+                          ? 0.78
+                          : prev.highlightOpacity,
+                    }))
+                  }
+                  className={`py-1 px-1.5 rounded text-[11px] font-medium cursor-pointer ${
+                    style.highlightMode === m.id
+                      ? 'bg-[#3B82F6] text-white'
+                      : 'bg-[#121721] border border-[#1E2533] text-[#94A3B8] hover:text-[#F1F5F9]'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              <input
+                type="color"
+                value={style.highlightColor}
+                onChange={(e) =>
+                  onChange((prev) => ({
+                    ...prev,
+                    highlightColor: e.target.value,
+                    highlightMode: prev.highlightMode === 'none' ? 'box' : prev.highlightMode,
+                    highlightOpacity: prev.highlightOpacity === 0 ? 0.78 : prev.highlightOpacity,
+                  }))
+                }
+                aria-label="Color de fondo de subtítulo"
+                className="w-6 h-6 rounded bg-transparent cursor-pointer shrink-0"
+              />
+              <span className="text-[11px] text-[#94A3B8] whitespace-nowrap">Opacidad</span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={
+                  style.highlightMode === 'none' ? 0 : Math.round(style.highlightOpacity * 100)
+                }
+                onChange={(e) => {
+                  const pct = Number(e.target.value);
+                  onChange((prev) => ({
+                    ...prev,
+                    highlightOpacity: pct / 100,
+                    highlightMode:
+                      pct === 0
+                        ? 'none'
+                        : prev.highlightMode === 'none'
+                        ? 'box'
+                        : prev.highlightMode,
+                  }));
+                }}
+                className="studio-range flex-1"
+              />
+            </div>
+
+            {style.highlightMode !== 'none' && style.highlightOpacity > 0 && (
+              <div className="grid grid-cols-2 gap-2 pt-0.5">
+                <div className="space-y-0.5">
+                  <span className="text-[10px] text-[#94A3B8]">
+                    Relleno ({style.highlightPadding} px)
+                  </span>
+                  <input
+                    type="range"
+                    min={4}
+                    max={24}
+                    value={style.highlightPadding}
+                    onChange={(e) => update('highlightPadding', Number(e.target.value))}
+                    className="studio-range"
+                  />
+                </div>
+                <div className="space-y-0.5">
+                  <span className="text-[10px] text-[#94A3B8]">
+                    Redondez ({style.highlightRadius} px)
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={24}
+                    value={style.highlightRadius}
+                    onChange={(e) => update('highlightRadius', Number(e.target.value))}
+                    className="studio-range"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -582,92 +725,6 @@ export function SubtitleStylePanel({ style, onChange }: SubtitleStylePanelProps)
                       max={16}
                       value={style.shadowOffsetY}
                       onChange={(e) => update('shadowOffsetY', Number(e.target.value))}
-                      className="studio-range"
-                    />
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Resaltado / Caja de fondo */}
-          <div className="p-2.5 rounded-lg bg-[#0B0E14] border border-[#1E2533] space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#E2E8F0]">
-                <Box className="w-3.5 h-3.5 text-[#3B82F6]" aria-hidden="true" />
-                Resaltado y fondo
-              </span>
-            </div>
-            <div className="grid grid-cols-2 gap-1">
-              {(
-                [
-                  { id: 'none', label: 'Sin fondo' },
-                  { id: 'box', label: 'Caja sólida' },
-                  { id: 'line-pill', label: 'Píldora línea' },
-                  { id: 'active-word', label: 'Palabra activa' },
-                ] as { id: SubtitleHighlightMode; label: string }[]
-              ).map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => update('highlightMode', m.id)}
-                  className={`py-1 px-1.5 rounded text-[11px] font-medium cursor-pointer ${
-                    style.highlightMode === m.id
-                      ? 'bg-[#3B82F6] text-white'
-                      : 'bg-[#121721] border border-[#1E2533] text-[#94A3B8] hover:text-[#F1F5F9]'
-                  }`}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
-
-            {style.highlightMode !== 'none' && (
-              <div className="space-y-2 pt-1">
-                <div className="flex items-center gap-2.5">
-                  <input
-                    type="color"
-                    value={style.highlightColor}
-                    onChange={(e) => update('highlightColor', e.target.value)}
-                    className="w-6 h-6 rounded bg-transparent cursor-pointer shrink-0"
-                  />
-                  <span className="text-[11px] text-[#94A3B8]">Opacidad</span>
-                  <input
-                    type="range"
-                    min={15}
-                    max={100}
-                    value={Math.round(style.highlightOpacity * 100)}
-                    onChange={(e) => update('highlightOpacity', Number(e.target.value) / 100)}
-                    className="studio-range flex-1"
-                  />
-                  <span className="font-mono-tabular text-[11px] text-[#CBD5E1] w-9 text-right">
-                    {Math.round(style.highlightOpacity * 100)}%
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="space-y-0.5">
-                    <span className="text-[10px] text-[#94A3B8]">
-                      Relleno ({style.highlightPadding} px)
-                    </span>
-                    <input
-                      type="range"
-                      min={4}
-                      max={24}
-                      value={style.highlightPadding}
-                      onChange={(e) => update('highlightPadding', Number(e.target.value))}
-                      className="studio-range"
-                    />
-                  </div>
-                  <div className="space-y-0.5">
-                    <span className="text-[10px] text-[#94A3B8]">
-                      Radio ({style.highlightRadius} px)
-                    </span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={24}
-                      value={style.highlightRadius}
-                      onChange={(e) => update('highlightRadius', Number(e.target.value))}
                       className="studio-range"
                     />
                   </div>

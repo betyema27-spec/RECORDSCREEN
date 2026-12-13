@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Download, Film, Play, Trash2 } from 'lucide-react';
-import type { RecordingItem } from '../types/studio';
+import type { RecordingItem, SubtitleLanguage } from '../types/studio';
 import { formatBytes, formatDuration } from '../utils/masks';
 import { SubtitleCanvasOverlay } from './SubtitleCanvasOverlay';
 import { SubtitleEditorPanel } from './SubtitleEditorPanel';
@@ -8,6 +8,7 @@ import { SubtitleEditorPanel } from './SubtitleEditorPanel';
 interface RecordingsViewProps {
   recordings: RecordingItem[];
   selectedId: string | null;
+  defaultLanguage: SubtitleLanguage;
   onSelect: (id: string) => void;
   onUpdateRecording: (id: string, updater: (item: RecordingItem) => RecordingItem) => void;
   onExport: (item: RecordingItem) => void;
@@ -18,6 +19,7 @@ interface RecordingsViewProps {
 export function RecordingsView({
   recordings,
   selectedId,
+  defaultLanguage,
   onSelect,
   onUpdateRecording,
   onExport,
@@ -221,6 +223,9 @@ export function RecordingsView({
             currentPlaybackMs={currentPlaybackMs}
             durationMs={activeItem.durationMs}
             recordingName={activeItem.name}
+            recordingBlob={activeItem.blob}
+            hasAudio={activeItem.hasAudio}
+            defaultLanguage={defaultLanguage}
             onChangeCues={(nextCues) =>
               onUpdateRecording(activeItem.id, (prev) => ({
                 ...prev,

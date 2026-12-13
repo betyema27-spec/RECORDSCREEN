@@ -33,6 +33,7 @@ export const SUBTITLE_STYLE_PRESETS: SubtitlePresetItem[] = [
       outlineColor: '#090D16',
       outlineWidth: 4,
       highlightMode: 'none',
+      highlightOpacity: 0,
       effect3d: 'none',
       glowEnabled: false,
       animation: 'fade',
@@ -58,6 +59,7 @@ export const SUBTITLE_STYLE_PRESETS: SubtitlePresetItem[] = [
       outlineColor: '#000000',
       outlineWidth: 7,
       highlightMode: 'active-word',
+      highlightOpacity: 0,
       activeWordColor: '#FACC15',
       effect3d: 'none',
       glowEnabled: false,
@@ -81,6 +83,7 @@ export const SUBTITLE_STYLE_PRESETS: SubtitlePresetItem[] = [
       outlineColor: '#0B1120',
       outlineWidth: 4,
       highlightMode: 'none',
+      highlightOpacity: 0,
       effect3d: 'extrude',
       effect3dDepth: 7,
       effect3dColor: '#1E1B4B',
@@ -129,6 +132,7 @@ export const SUBTITLE_STYLE_PRESETS: SubtitlePresetItem[] = [
       outlineColor: '#111827',
       outlineWidth: 7,
       highlightMode: 'none',
+      highlightOpacity: 0,
       effect3d: 'long-shadow',
       effect3dDepth: 9,
       effect3dColor: '#DC2626',
@@ -181,6 +185,7 @@ export function applySubtitlePreset(
     xPct: current.xPct,
     yPct: current.yPct,
     maxWidthPct: current.maxWidthPct,
+    maxLines: current.maxLines,
     fontSize: current.fontSize,
     ...preset.patch,
   };
@@ -220,6 +225,7 @@ export function splitTranscriptToCues(
   rawText: string,
   startMs: number,
   endMs: number,
+  maxLines = 2,
 ): SubtitleCue[] {
   const clean = rawText.replace(/\s+/g, ' ').trim();
   if (!clean) return [];
@@ -228,14 +234,21 @@ export function splitTranscriptToCues(
   const safeEnd = Math.max(safeStart + 700, Math.round(endMs));
   const words = clean.split(' ');
 
-  // Dividir en bloques legibles de máximo ~10 palabras o ~62 caracteres
+  const clampedLines = Math.max(1, Math.min(5, Math.round(maxLines)));
+  const maxWordsPerCue = Math.max(5, clampedLines * 6);
+  const maxCharsPerCue = Math.max(28, clampedLines * 36);
+
+  // Dividir en bloques legibles proporcionados al máximo de filas
   const chunks: string[] = [];
   let current: string[] = [];
   let charCount = 0;
 
   for (const w of words) {
     const nextChars = charCount + (current.length > 0 ? 1 : 0) + w.length;
-    if (current.length >= 10 || (current.length >= 4 && nextChars > 60)) {
+    if (
+      current.length >= maxWordsPerCue ||
+      (current.length >= 3 && nextChars > maxCharsPerCue)
+    ) {
       chunks.push(current.join(' '));
       current = [w];
       charCount = w.length;
