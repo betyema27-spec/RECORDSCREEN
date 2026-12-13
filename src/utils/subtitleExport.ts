@@ -1,5 +1,32 @@
-import type { ExportQuality, ExportResolution, RecordingItem } from '../types/studio';
+import {
+  ALL_FORMATS,
+  BlobSource,
+  BufferTarget,
+  Conversion,
+  Input,
+  MkvOutputFormat,
+  MovOutputFormat,
+  Mp4OutputFormat,
+  Output,
+  QUALITY_HIGH,
+  QUALITY_LOW,
+  QUALITY_MEDIUM,
+  WebMOutputFormat,
+  canEncodeAudio,
+  canEncodeVideo,
+  type AudioCodec,
+  type OutputFormat,
+  type VideoCodec,
+} from 'mediabunny';
+import type {
+  ExportFormat,
+  ExportQuality,
+  ExportResolution,
+  RecordingItem,
+} from '../types/studio';
 import { drawSubtitleOnCanvas, findActiveSubtitleCue } from './subtitleRenderer';
+
+export type WebCodecsExportFormat = 'mp4' | 'webm' | 'mov' | 'mkv';
 
 function computeExportDimensions(
   srcW: number,
@@ -29,13 +56,269 @@ function computeExportDimensions(
   return { width: outW, height: outH };
 }
 
-function selectBurnMimeType(): string {
-  const candidates = [
-    'video/webm;codecs=vp9,opus',
-    'video/webm;codecs=vp8,opus',
-    'video/webm;codecs=h264,opus',
-    'video/webm',
-  ];
+export function canUseWebCodecsExport(format: ExportFormat): format is WebCodecsExportFormat {
+  if (
+    format !== 'mp4' &&
+    format !== 'webm' &&
+    format !== 'mov' &&
+    format !== 'mkv'
+  ) {
+    return false;
+  }
+
+  return (
+    typeof VideoEncoder !== 'undefined' &&
+    typeof VideoDecoder !== 'undefined' &&
+    typeof VideoFrame !== 'undefined'
+  );
+}
+
+async function ensureSubtitleFontLoaded(recording: RecordingItem): Promise<void> {
+  try {
+    const st = recording.subtitleStyle;
+    await document.fonts.load(
+      `${st.italic ? 'italic ' : ''}${st.fontWeight} 48px "${st.fontFamily}"`,
+    );
+    await document.fonts.ready;
+  } catch {
+    // Continuar con las tipografías ya disponibles
+  }
+}
+
+function createMediabunnyOutputFormat(format: WebCodecsExportFormat): OutputFormat {
+  switch (format) {
+    case 'mp4':
+      return new Mp4OutputFormat({ fastStart: 'in-memory' });
+    case 'mov':
+      return new MovOutputFormat({ fastStart: 'in-memory' });
+    case 'mkv':
+      return new MkvOutputFormat();
+    case 'webm':
+      return new WebMOutputFormat();
+  }
+}
+
+function mapQuality(quality: ExportQuality) {
+  switch (quality) {
+    case 'high':
+      return QUALITY_HIGH;
+    case 'balanced':
+      return QUALITY_MEDIUM;
+    case 'compact':
+      return QUALITY_LOW;
+  }
+}
+
+async function pickPreferredVideoCodec(
+  format: WebCodecsExportFormat,
+  width: number,
+  height: number,
+  quality: ExportQuality,
+): Promise<VideoCodec | undefined> {
+  const q = mapQuality(quality);
+
+  if (format === 'webm') {
+    // VP8 suele codificar varias veces más rápido que VP9 en el navegador manteniendo buena nitidez
+    const order: VideoCodec[] = quality === 'high' ? ['vp9', 'vp8', 'av1'] : ['vp8', 'vp9', 'av1'];
+    for (const codec of order) {
+      if (await canEncodeVideo(codec, { width, height, quality: q })) {
+        return codec;
+      }
+    }
+    return undefined;
+  }
+
+  // Para MP4 / MOV / MKV preferimos H.264 (AVC) por aceleración por hardware y compatibilidad universal
+  const order: VideoCodec[] =
+    format === 'mkv' ? ['avc', 'vp9', 'vp8', 'hevc', 'av1'] : ['avc', 'hevc', 'vp9', 'av1'];
+
+  for (const codec of order) {
+    if (await canEncodeVideo(codec, { width, height, quality: q })) {
+      return codec;
+    }
+  }
+  return undefined;
+}
+
+async function pickPreferredAudioCodec(
+  format: WebCodecsExportFormat,
+): Promise<AudioCodec | undefined> {
+  const order: AudioCodec[] =
+    format === 'webm'
+      ? ['opus', 'vorbis']
+      : format === 'mkv'
+      ? ['opus', 'aac']
+      : ['aac', 'opus'];
+
+  for (const codec of order) {
+    if (await canEncodeAudio(codec)) {
+      return codec;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Exporta o incrusta subtítulos en una sola pasada fuera de tiempo real usando WebCodecs (acelerado por hardware).
+ * Evita esperar 1x de reproducción y evita doble recodificación con ffmpeg.wasm.
+ */
+export async function exportRecordingWithWebCodecs(
+  recording: RecordingItem,
+  format: WebCodecsExportFormat,
+  resolution: ExportResolution,
+  quality: ExportQuality,
+  burnSubtitles: boolean,
+  onProgress?: (pct: number, label: string) => void,
+): Promise<Blob> {
+  const shouldBurn = burnSubtitles && recording.subtitles.length > 0;
+
+  if (shouldBurn) {
+    onProgress?.(3, 'Cargando tipografías y preparando WebCodecs...');
+    await ensureSubtitleFontLoaded(recording);
+  } else {
+    onProgress?.(4, `Preparando exportación rápida a ${format.toUpperCase()}...`);
+  }
+
+  const input = new Input({
+    source: new BlobSource(recording.blob),
+    formats: ALL_FORMATS,
+  });
+
+  let conversion: Conversion | null = null;
+
+  try {
+    const videoTrack = await input.getPrimaryVideoTrack();
+    if (!videoTrack) {
+      throw new Error('WEBCODECS_UNSUPPORTED');
+    }
+
+    const srcW = (await videoTrack.getSquarePixelWidth().catch(() => 0)) || recording.width;
+    const srcH = (await videoTrack.getSquarePixelHeight().catch(() => 0)) || recording.height;
+    const { width: outW, height: outH } = computeExportDimensions(srcW, srcH, resolution);
+
+    const outputFormat = createMediabunnyOutputFormat(format);
+    const target = new BufferTarget();
+    const output = new Output({
+      format: outputFormat,
+      target,
+    });
+
+    const qualityObj = mapQuality(quality);
+    const [preferredVideoCodec, preferredAudioCodec] = await Promise.all([
+      pickPreferredVideoCodec(format, outW, outH, quality),
+      pickPreferredAudioCodec(format),
+    ]);
+
+    let canvas: HTMLCanvasElement | null = null;
+    let ctx: CanvasRenderingContext2D | null = null;
+
+    if (shouldBurn) {
+      canvas = document.createElement('canvas');
+      canvas.width = outW;
+      canvas.height = outH;
+      ctx = canvas.getContext('2d', { alpha: false });
+      if (!ctx) {
+        throw new Error('WEBCODECS_UNSUPPORTED');
+      }
+    }
+
+    const cues = recording.subtitles;
+    const style = recording.subtitleStyle;
+
+    conversion = await Conversion.init({
+      input,
+      output,
+      showWarnings: false,
+      video: {
+        width: resolution === 'original' && !shouldBurn ? undefined : outW,
+        height: resolution === 'original' && !shouldBurn ? undefined : outH,
+        fit: resolution === 'original' && !shouldBurn ? undefined : 'fill',
+        codec: preferredVideoCodec,
+        quality: qualityObj,
+        processedWidth: shouldBurn ? outW : undefined,
+        processedHeight: shouldBurn ? outH : undefined,
+        process:
+          shouldBurn && canvas && ctx
+            ? (sample) => {
+                ctx.fillStyle = '#000000';
+                ctx.fillRect(0, 0, outW, outH);
+                sample.draw(ctx, 0, 0, outW, outH);
+                const currentMs = sample.timestamp * 1000;
+                const activeCue = findActiveSubtitleCue(cues, currentMs);
+                if (activeCue) {
+                  drawSubtitleOnCanvas(ctx, outW, outH, activeCue, currentMs, style);
+                }
+                return canvas;
+              }
+            : undefined,
+      },
+      audio: preferredAudioCodec ? { codec: preferredAudioCodec } : undefined,
+    });
+
+    if (!conversion.isValid) {
+      await conversion.cancel().catch(() => {});
+      throw new Error('WEBCODECS_UNSUPPORTED');
+    }
+
+    let lastReportedPct = -1;
+    let lastReportTime = 0;
+
+    conversion.onProgress = (progress) => {
+      const pct = Math.max(5, Math.min(98, Math.round(progress * 100)));
+      const now = performance.now();
+      if (pct !== lastReportedPct && (now - lastReportTime > 90 || pct >= 98)) {
+        lastReportedPct = pct;
+        lastReportTime = now;
+        const actionLabel = shouldBurn
+          ? `Incrustando subtítulos en ${format.toUpperCase()} (${pct}%)...`
+          : `Exportando ${format.toUpperCase()} (${pct}%)...`;
+        onProgress?.(pct, actionLabel);
+      }
+    };
+
+    onProgress?.(
+      6,
+      shouldBurn
+        ? `Procesando video con subtítulos (${format.toUpperCase()})...`
+        : `Convirtiendo a ${format.toUpperCase()} con WebCodecs...`,
+    );
+
+    await conversion.execute();
+
+    if (!target.buffer) {
+      throw new Error('WEBCODECS_UNSUPPORTED');
+    }
+
+    onProgress?.(100, 'Exportación completada');
+    return new Blob([target.buffer], { type: outputFormat.mimeType });
+  } catch (err) {
+    if (conversion && conversion.state === 'executing') {
+      await conversion.cancel().catch(() => {});
+    }
+    throw err;
+  } finally {
+    input.dispose();
+  }
+}
+
+function selectBurnMimeType(preferredFormat?: ExportFormat): string {
+  const candidates =
+    preferredFormat === 'mp4'
+      ? [
+          'video/mp4;codecs=avc1,mp4a.40.2',
+          'video/mp4',
+          'video/webm;codecs=vp8,opus',
+          'video/webm;codecs=h264,opus',
+          'video/webm;codecs=vp9,opus',
+          'video/webm',
+        ]
+      : [
+          // VP8/H264 en MediaRecorder consume mucha menos CPU que VP9
+          'video/webm;codecs=vp8,opus',
+          'video/webm;codecs=h264,opus',
+          'video/webm;codecs=vp9,opus',
+          'video/webm',
+        ];
   for (const type of candidates) {
     if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(type)) {
       return type;
@@ -44,23 +327,18 @@ function selectBurnMimeType(): string {
   return '';
 }
 
+/**
+ * Respaldo basado en MediaRecorder cuando WebCodecs no está disponible o el formato requiere paso previo.
+ */
 export async function burnSubtitlesIntoVideoBlob(
   recording: RecordingItem,
   resolution: ExportResolution,
   quality: ExportQuality,
   onProgress?: (pct: number, label: string) => void,
+  preferredFormat?: ExportFormat,
 ): Promise<Blob> {
   onProgress?.(3, 'Cargando tipografías y preparando subtítulos...');
-
-  try {
-    const st = recording.subtitleStyle;
-    await document.fonts.load(
-      `${st.italic ? 'italic ' : ''}${st.fontWeight} 48px "${st.fontFamily}"`,
-    );
-    await document.fonts.ready;
-  } catch {
-    // Continuar con fuentes disponibles
-  }
+  await ensureSubtitleFontLoaded(recording);
 
   const video = document.createElement('video');
   video.src = recording.url;
@@ -126,7 +404,7 @@ export async function burnSubtitlesIntoVideoBlob(
     ...audioTracks,
   ]);
 
-  const mimeType = selectBurnMimeType();
+  const mimeType = selectBurnMimeType(preferredFormat);
   const bitrate =
     quality === 'high' ? 8_000_000 : quality === 'balanced' ? 4_500_000 : 2_400_000;
 
@@ -152,7 +430,6 @@ export async function burnSubtitlesIntoVideoBlob(
       ? video.duration
       : Math.max(0.8, recording.durationMs / 1000);
 
-  // Worker para evitar pausa del bucle si el usuario cambia momentáneamente de pestaña
   const workerCode = `
     let timer = null;
     self.onmessage = function(e) {

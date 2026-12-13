@@ -8,7 +8,12 @@ import type {
 } from '../types/studio';
 import { transcodeInBrowser } from '../utils/clientExport';
 import { formatBytes, formatDuration } from '../utils/masks';
-import { burnSubtitlesIntoVideoBlob } from '../utils/subtitleExport';
+import {
+  burnSubtitlesIntoVideoBlob,
+  canUseWebCodecsExport,
+  exportRecordingWithWebCodecs,
+} from '../utils/subtitleExport';
+import { exportCuesToSrt } from '../utils/subtitleHelpers';
 import { SubtitleCanvasOverlay } from './SubtitleCanvasOverlay';
 
 interface ExportModalProps {
@@ -23,8 +28,8 @@ const FORMAT_OPTIONS: {
   codec: string;
   desc: string;
 }[] = [
+  { id: 'webm', label: 'WebM', codec: 'VP8/VP9 + Opus', desc: 'Nativo instantáneo en web' },
   { id: 'mp4', label: 'MP4', codec: 'H.264 + AAC', desc: 'Máxima compatibilidad universal' },
-  { id: 'webm', label: 'WebM', codec: 'VP9 + Opus', desc: 'Nativo ligero para web' },
   { id: 'mov', label: 'MOV', codec: 'QuickTime H.264', desc: 'Ideal para macOS y editores' },
   { id: 'mkv', label: 'MKV', codec: 'Matroska H.264', desc: 'Contenedor multimedia flexible' },
   { id: 'avi', label: 'AVI', codec: 'MPEG-4 + MP3', desc: 'Compatibilidad clásica Windows' },
@@ -36,7 +41,9 @@ export function ExportModal({
   onClose,
   onOpenSubtitleEditor,
 }: ExportModalProps) {
-  const [format, setFormat] = useState<ExportFormat>('mp4');
+  const nativeFormat: ExportFormat = recording.mimeType.includes('mp4') ? 'mp4' : 'webm';
+
+  const [format, setFormat] = useState<ExportFormat>(nativeFormat);
   const [quality, setQuality] = useState<ExportQuality>('high');
   const [resolution, setResolution] = useState<ExportResolution>('original');
   const [burnSubtitles, setBurnSubtitles] = useState<boolean>(
@@ -55,6 +62,11 @@ export function ExportModal({
 
   const hasSubtitles = recording.subtitles.length > 0;
   const shouldBurnSubtitles = hasSubtitles && burnSubtitles;
+  const isNativeMatch =
+    !shouldBurnSubtitles &&
+    format === nativeFormat &&
+    quality === 'high' &&
+    resolution === 'original';
 
   const triggerDownload = (blob: Blob, ext: string) => {
     const cleanBase = fileName.trim() || 'grabacion-kromarec';
@@ -68,53 +80,89 @@ export function ExportModal({
     window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 4000);
   };
 
+  const handleDownloadSrt = () => {
+    if (!hasSubtitles) return;
+    const srtContent = exportCuesToSrt(recording.subtitles);
+    const srtBlob = new Blob([srtContent], { type: 'text/plain;charset=utf-8' });
+    triggerDownload(srtBlob, 'srt');
+    setExportSuccess('Subtítulos descargados como archivo .SRT.');
+  };
+
   const handleExport = async () => {
     setExportError(null);
     setExportSuccess(null);
     setExportProgress(0);
     setExportStatusLabel('');
 
-    const isNativeMatch =
-      !shouldBurnSubtitles &&
-      ((format === 'webm' && recording.mimeType.includes('webm')) ||
-        (format === 'mp4' && recording.mimeType.includes('mp4'))) &&
-      quality === 'high' &&
-      resolution === 'original';
-
     if (isNativeMatch) {
       triggerDownload(recording.blob, format);
-      setExportSuccess(`Video ${format.toUpperCase()} descargado directamente.`);
+      setExportSuccess(`Video ${format.toUpperCase()} descargado al instante.`);
       return;
     }
 
     setIsExporting(true);
     try {
+      // Vía rápida principal: WebCodecs en una sola pasada (fuera de tiempo real, acelerado por hardware)
+      if (canUseWebCodecsExport(format)) {
+        try {
+          const fastBlob = await exportRecordingWithWebCodecs(
+            recording,
+            format,
+            resolution,
+            quality,
+            shouldBurnSubtitles,
+            (pct, label) => {
+              setExportProgress(pct);
+              setExportStatusLabel(label);
+            },
+          );
+
+          triggerDownload(fastBlob, format);
+          setExportSuccess(
+            `Exportado en ${format.toUpperCase()}${
+              shouldBurnSubtitles ? ' con subtítulos incrustados' : ''
+            } (${formatBytes(fastBlob.size)}).`,
+          );
+          return;
+        } catch (webCodecsErr) {
+          console.warn(
+            'WebCodecs export no disponible para esta toma, usando respaldo estándar:',
+            webCodecsErr,
+          );
+        }
+      }
+
+      // Respaldo estándar (AVI / GIF o navegadores sin WebCodecs compatible)
       let sourceBlob = recording.blob;
       let inputExt = recording.mimeType.includes('mp4') ? 'mp4' : 'webm';
 
-      // Paso 1: Si hay subtítulos activos, incrustarlos recién en el momento de exportar
       if (shouldBurnSubtitles) {
         const burnedBlob = await burnSubtitlesIntoVideoBlob(
           recording,
           resolution,
           quality,
           (pct, label) => {
-            const scaledPct = format === 'webm' ? pct : Math.round(pct * 0.55);
+            const scaledPct =
+              format === 'webm' ? pct : Math.round(pct * 0.55);
             setExportProgress(scaledPct);
             setExportStatusLabel(label);
           },
+          format,
         );
 
-        if (format === 'webm') {
-          triggerDownload(burnedBlob, 'webm');
+        const burnedIsMp4 = burnedBlob.type.includes('mp4');
+        const burnedIsWebm = burnedBlob.type.includes('webm');
+
+        if ((format === 'webm' && burnedIsWebm) || (format === 'mp4' && burnedIsMp4)) {
+          triggerDownload(burnedBlob, format);
           setExportSuccess(
-            `Exportado en WEBM con subtítulos incrustados (${formatBytes(burnedBlob.size)}).`,
+            `Exportado en ${format.toUpperCase()} con subtítulos incrustados (${formatBytes(burnedBlob.size)}).`,
           );
           return;
         }
 
         sourceBlob = burnedBlob;
-        inputExt = 'webm';
+        inputExt = burnedIsMp4 ? 'mp4' : 'webm';
       }
 
       const query = new URLSearchParams({
@@ -172,9 +220,7 @@ export function ExportModal({
             quality,
             shouldBurnSubtitles ? 'original' : resolution,
             (pct, label) => {
-              const adjusted = shouldBurnSubtitles
-                ? 55 + Math.round(pct * 0.45)
-                : pct;
+              const adjusted = shouldBurnSubtitles ? 55 + Math.round(pct * 0.45) : pct;
               setExportProgress(adjusted);
               setExportStatusLabel(label);
             },
@@ -293,12 +339,26 @@ export function ExportModal({
                 </div>
                 <p className="mt-0.5 text-[11px] text-[#94A3B8]">
                   {hasSubtitles
-                    ? 'Se renderizan permanentemente sobre el video durante la exportación.'
+                    ? shouldBurnSubtitles
+                      ? canUseWebCodecsExport(format)
+                        ? 'Se renderizan en una pasada rápida con WebCodecs (acelerado por hardware).'
+                        : 'Se renderizan permanentemente sobre el video durante la exportación.'
+                      : 'Desactivado: el video se exporta sin recodificar; puedes bajar el .SRT aparte.'
                     : 'Puedes añadir o dictar subtítulos desde el editor antes de exportar.'}
                 </p>
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
+                {hasSubtitles && (
+                  <button
+                    type="button"
+                    onClick={handleDownloadSrt}
+                    title="Descargar subtítulos aparte en formato .SRT"
+                    className="px-2.5 py-1.5 rounded-md bg-[#121721] hover:bg-[#1E2533] border border-[#1E2533] text-xs text-[#CBD5E1] cursor-pointer whitespace-nowrap"
+                  >
+                    .SRT
+                  </button>
+                )}
                 {onOpenSubtitleEditor && (
                   <button
                     type="button"
@@ -326,26 +386,36 @@ export function ExportModal({
             <div className="space-y-2">
               <span className="block text-xs font-medium text-[#94A3B8]">Formato de salida</span>
               <div className="grid grid-cols-2 gap-2">
-                {FORMAT_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setFormat(opt.id)}
-                    className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
-                      format === opt.id
-                        ? 'bg-[#3B82F6]/15 border-[#3B82F6] text-[#F1F5F9]'
-                        : 'bg-[#0B0E14] border-[#1E2533] text-[#CBD5E1] hover:border-[#334155]'
-                    }`}
-                  >
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="font-display text-sm font-semibold">{opt.label}</span>
-                      <span className="text-[10px] font-mono-tabular text-[#94A3B8]">
-                        {opt.codec}
-                      </span>
-                    </div>
-                    <p className="mt-0.5 text-[11px] text-[#94A3B8] truncate">{opt.desc}</p>
-                  </button>
-                ))}
+                {FORMAT_OPTIONS.map((opt) => {
+                  const isNative = opt.id === nativeFormat;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setFormat(opt.id)}
+                      className={`p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                        format === opt.id
+                          ? 'bg-[#3B82F6]/15 border-[#3B82F6] text-[#F1F5F9]'
+                          : 'bg-[#0B0E14] border-[#1E2533] text-[#CBD5E1] hover:border-[#334155]'
+                      }`}
+                    >
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="font-display text-sm font-semibold">
+                          {opt.label}
+                          {isNative && (
+                            <span className="ml-1 text-[10px] font-normal text-[#60A5FA]">
+                              (Nativo)
+                            </span>
+                          )}
+                        </span>
+                        <span className="text-[10px] font-mono-tabular text-[#94A3B8]">
+                          {opt.codec}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[11px] text-[#94A3B8] truncate">{opt.desc}</p>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -424,7 +494,11 @@ export function ExportModal({
                 ) : (
                   <>
                     <Download className="w-4 h-4" aria-hidden="true" />
-                    Exportar en {format.toUpperCase()}
+                    {isNativeMatch
+                      ? `Exportar en ${format.toUpperCase()} (Instantáneo)`
+                      : shouldBurnSubtitles
+                      ? `Exportar ${format.toUpperCase()} con subtítulos`
+                      : `Exportar en ${format.toUpperCase()}`}
                   </>
                 )}
               </button>
